@@ -8,7 +8,7 @@ function directive($, rule) {
 module.exports = grammar({
   name: 'jinja',
   extras: _ => [/\s/],
-  externals: $ => [$.raw_start, $._raw_char, $.raw_end, $._inline_words],
+  externals: $ => [$.raw_start, $._raw_char, $.raw_end, $._inline_words, $._ext_content],
   conflicts: $ => [
     [$.if_block],
     [$.elif_block],
@@ -46,7 +46,7 @@ module.exports = grammar({
     ),
     ...gram.rules,
     ...defineBlocks(directive, $ => $._node),
-
+    content: $ => $._ext_content,
     render_expression: $ =>
       seq(
         choice('{{', '{{-', '{{+'),

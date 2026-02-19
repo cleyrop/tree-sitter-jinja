@@ -2214,10 +2214,6 @@
     "named": false
   },
   {
-    "type": "=",
-    "named": false
-  },
-  {
     "type": "==",
     "named": false
   },
@@ -2447,10 +2443,6 @@
   },
   {
     "type": "integer",
-    "named": false
-  },
-  {
-    "type": "is",
     "named": false
   },
   {
