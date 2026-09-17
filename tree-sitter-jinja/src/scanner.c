@@ -56,6 +56,12 @@ static inline char token_stack_top(TokenStack *const self) {
 static inline bool skip_white_space(TSLexer *lexer, bool skip_newline);
 static inline bool is_white_space(int32_t ch);
 static inline bool is_newline(int32_t ch);
+static inline bool is_identifier_char(int32_t ch);
+// After consuming '# ', returns true if the lookahead starts with an inline
+// statement keyword ('# for', '# if', ...) followed by a word boundary.
+// Consumes input in both cases; only call when prepared to treat the
+// consumed text as content on false.
+static inline bool match_inline_keyword(TSLexer *lexer);
 static inline bool parse_sequence_impl(TSLexer *lexer, char const *sequence, uintptr_t len);
 #define parse_sequence(lexer, sequence) parse_sequence_impl(lexer, sequence, sizeof(sequence) - 1)
 
@@ -139,6 +145,11 @@ bool tree_sitter_jinja_external_scanner_scan(void *payload, TSLexer *lexer, cons
     // don't get tokenized as Jinja2 keywords.
     if(valid_symbols[TOKEN_TYPE_CONTENT]) {
         bool has_content = false;
+        // Whether non-whitespace content was consumed. Upstream lexes a
+        // content token with maximal munch: once started, '#' (even followed
+        // by a keyword) stays content. Only a *fresh* token (nothing or only
+        // whitespace so far) may yield to an inline statement or comment.
+        bool content_started = false;
         while(!lexer->eof(lexer)) {
             if(lexer->lookahead == '{') {
                 lexer->mark_end(lexer);  // Content ends before '{'
@@ -180,7 +191,51 @@ bool tree_sitter_jinja_external_scanner_scan(void *payload, TSLexer *lexer, cons
 
                 // '{' followed by something else — it's just content
                 has_content = true;
+                content_started = true;
                 continue;
+            }
+            if(lexer->lookahead == '#') {
+                // A '#' starting '# <keyword>' is an inline statement
+                // ('# for', '# if', ...) and '##' starts a comment — but only
+                // when no content precedes it in this token. Mid-content '#'
+                // stays content (upstream maximal munch). Any other '#'
+                // (e.g. YAML comments) always stays content.
+                lexer->mark_end(lexer);  // Content ends before '#'
+                lexer->advance(lexer, false);
+                if(lexer->lookahead == ' ') {
+                    lexer->advance(lexer, false);
+                    if(match_inline_keyword(lexer)) {
+                        if(content_started) {
+                            has_content = true;
+                            continue;
+                        }
+                        // Yield: extras skip any whitespace, inline lexes.
+                        // (Position resets on false.)
+                        return false;
+                    }
+                    has_content = true;
+                    content_started = true;
+                    continue;
+                }
+                if(lexer->lookahead == '#') {
+                    if(content_started) {
+                        has_content = true;
+                        lexer->advance(lexer, false);
+                        continue;
+                    }
+                    if(has_content) {
+                        lexer->result_symbol = TOKEN_TYPE_CONTENT;
+                        return true;
+                    }
+                    return false;
+                }
+                has_content = true;
+                content_started = true;
+                lexer->advance(lexer, false);
+                continue;
+            }
+            if(!is_white_space(lexer->lookahead) && !is_newline(lexer->lookahead)) {
+                content_started = true;
             }
             has_content = true;
             lexer->advance(lexer, false);
@@ -306,6 +361,48 @@ static inline bool is_white_space(int32_t ch) {
 
 static inline bool is_newline(int32_t ch) {
     return ch == '\r' || ch == '\n';
+}
+
+static inline bool is_identifier_char(int32_t ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '_';
+}
+
+// Keywords opening an inline statement ('# <keyword> ...'), mirroring the
+// choice() list of the `inline` rule in grammar.js.
+static const char *INLINE_KEYWORDS[] = {
+    "if",       "endfor",     "elif",         "else",         "endif",
+    "endblock", "endwith",    "endfilter",    "endmacro",     "endcall",
+    "endset",   "endtrans",   "continue",     "break",        "debug",
+    "endautoescape", "do",    "include",      "import",       "set",
+    "for",      "with",       "call",         "extends",      "macro",
+    "filter",   "block",      "pluralize",    "trans",        "autoescape",
+};
+static const size_t INLINE_KEYWORD_COUNT =
+    sizeof(INLINE_KEYWORDS) / sizeof(INLINE_KEYWORDS[0]);
+
+static inline bool match_inline_keyword(TSLexer *lexer) {
+    char word[16];
+    size_t len = 0;
+    while(is_identifier_char(lexer->lookahead)) {
+        if(len < sizeof(word) - 1) {
+            word[len++] = (char)lexer->lookahead;
+        } else {
+            // Longer than any keyword — cannot match.
+            return false;
+        }
+        lexer->advance(lexer, false);
+    }
+    word[len] = '\0';
+    if(len == 0) {
+        return false;
+    }
+    for(size_t i = 0; i < INLINE_KEYWORD_COUNT; ++i) {
+        if(strcmp(word, INLINE_KEYWORDS[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static inline bool parse_sequence_impl(TSLexer *lexer, char const *sequence, uintptr_t len) {
